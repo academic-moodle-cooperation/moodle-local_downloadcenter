@@ -95,10 +95,14 @@ class local_downloadcenter_factory {
 
         $modinfo = get_fast_modinfo($this->course);
         $usesections = course_format_uses_sections($this->course->format);
-        $canviewhiddensections = has_capability('moodle/course:viewhiddensections',
-            context_course::instance($this->course->id));
-        $canviewhiddenactivities = has_capability('moodle/course:viewhiddenactivities',
-            context_course::instance($this->course->id));
+        $canviewhiddensections = has_capability(
+            'moodle/course:viewhiddensections',
+            context_course::instance($this->course->id)
+        );
+        $canviewhiddenactivities = has_capability(
+            'moodle/course:viewhiddenactivities',
+            context_course::instance($this->course->id)
+        );
         $sorted = [];
         if ($usesections) {
             $sections = $DB->get_records('course_sections', ['course' => $this->course->id], 'section');
@@ -111,7 +115,7 @@ class local_downloadcenter_factory {
                     break;
                 }
                 if (!isset($sorted[$section->section]) && ($section->visible || $canviewhiddensections)) {
-                    $sorted[$section->section] = new stdClass;
+                    $sorted[$section->section] = new stdClass();
                     $title = trim(get_section_name($this->course, $section->section));
                     $title = self::shorten_filename($title);
                     $sorted[$section->section]->title = $title;
@@ -139,7 +143,7 @@ class local_downloadcenter_factory {
                 $sorted[$sectionid]->title = $title;
             }
         } else {
-            $sorted['default'] = new stdClass;
+            $sorted['default'] = new stdClass();
             $sorted['default']->title = '0';
             $sorted['default']->res = [];
             $sorted['default']->itemid = -1;
@@ -189,8 +193,14 @@ class local_downloadcenter_factory {
             }
 
             $cmcontext = context_module::instance($cm->id);
+            if (
+                $cm->modname == 'book' && (!has_capability('mod/book:read', $cmcontext) ||
+                    !has_capability('booktool/print:print', $cmcontext))
+            ) {
+                continue;
+            }
             if ($cm->modname == 'glossary') {
-                if ( !has_capability('mod/glossary:manageentries', $cmcontext) && !$resource->allowprintview) {
+                if (!has_capability('mod/glossary:manageentries', $cmcontext) && !$resource->allowprintview) {
                     continue;
                 }
             }
@@ -199,8 +209,8 @@ class local_downloadcenter_factory {
                 $this->jsnames[$cm->modname] = get_string('modulenameplural', 'mod_' . $cm->modname);
             }
 
-            $icon = '<img src="'.$cm->get_icon_url().'" class="activityicon" alt="'.$cm->get_module_type_name().'" /> ';
-            $res = new stdClass;
+            $icon = '<img src="' . $cm->get_icon_url() . '" class="activityicon" alt="' . $cm->get_module_type_name() . '" /> ';
+            $res = new stdClass();
             $res->icon = $icon;
             $res->cmid = $cm->id;
             $res->name = $cm->get_formatted_name();
@@ -310,13 +320,53 @@ class local_downloadcenter_factory {
      * @throws dml_exception
      */
     public function create_zip() {
+        $lock = \local_downloadcenter\local\export_limits::acquire_lock($this->course->id);
+        try {
+            core_php_time_limit::raise(\local_downloadcenter\local\export_limits::max_seconds());
+            $filelist = $this->create_filelist();
+            \core\session\manager::write_close();
+
+            $filename = sprintf('%s_%s.zip', $this->course->shortname, userdate(time(), '%Y%m%d_%H%M'));
+
+            $zipwriter = \core_files\archive_writer::get_stream_writer($filename, \core_files\archive_writer::ZIP_WRITER);
+
+            // Stream the files into the zip.
+            foreach ($filelist as $pathinzip => $file) {
+                if ($file instanceof \stored_file) {
+                    // Most of cases are \stored_file.
+                    $zipwriter->add_file_from_stored_file($pathinzip, $file);
+                } else if (is_array($file)) {
+                    // Save $file as contents, from onlinetext subplugin.
+                    $content = reset($file);
+                    $zipwriter->add_file_from_string($pathinzip, $content);
+                } else if (is_string($file)) {
+                    $zipwriter->add_file_from_filepath($pathinzip, $file);
+                }
+            }
+
+            // Finish the archive.
+            $zipwriter->finish();
+        } finally {
+            $lock->release();
+        }
+        die;
+    }
+
+    /**
+     * Collect permitted files, enforcing limits before starting the ZIP response.
+     *
+     * @return array ZIP paths mapped to files or generated content.
+     */
+    private function create_filelist(): array {
         global $DB, $CFG, $USER, $OUTPUT, $PAGE, $SITE;
 
         if (file_exists($CFG->dirroot . '/mod/publication/locallib.php')) {
             require_once($CFG->dirroot . '/mod/publication/locallib.php');
         } else {
-            define('PUBLICATION_MODE_UPLOAD', 0);
-            define('PUBLICATION_MODE_IMPORT', 1);
+            if (!defined('PUBLICATION_MODE_UPLOAD')) {
+                define('PUBLICATION_MODE_UPLOAD', 0);
+                define('PUBLICATION_MODE_IMPORT', 1);
+            }
         }
 
         $modbookmissing = true;
@@ -331,12 +381,13 @@ class local_downloadcenter_factory {
         $fs = get_file_storage();
 
         $filelist = [];
+        $budget = new \local_downloadcenter\local\export_limits();
         $filteredresources = $this->filteredresources;
 
         // Needed for mod_publication!
         $userfields = \core_user\fields::for_userpic();
         $ufields = $userfields->get_sql('u', false, '', 'id', false)->selects;
-        $useridentityfields = $CFG->showuseridentity != '' ? 'u.'.str_replace(', ', ', u.', $CFG->showuseridentity) . ', ' : '';
+        $useridentityfields = $CFG->showuseridentity != '' ? 'u.' . str_replace(', ', ', u.', $CFG->showuseridentity) . ', ' : '';
 
         $topicprefixid = 1;
         $topicscount = count($filteredresources);
@@ -361,6 +412,7 @@ class local_downloadcenter_factory {
             $insubsection = false;
             $firstsubsec = false;
             foreach ($info->res as $res) {
+                $filesbefore = $filelist;
                 $res->name = html_entity_decode($res->name);
                 $basedir = $oldbasedir;
                 if ($this->is_subsection_resource($res)) {
@@ -433,7 +485,6 @@ class local_downloadcenter_factory {
                     $folder = $fs->get_area_tree($context->id, 'mod_folder', 'content', 0);
                     $this->add_folder_contents($filelist, $folder, $resdir);
                 } else if ($res->modname == 'publication') {
-
                     $cm = $res->cm;
 
                     $conditions = [];
@@ -449,24 +500,26 @@ class local_downloadcenter_factory {
                     $groupname = '';
 
                     // Get all ppl that are allowed to submit assignments.
-                    list($esql, $params) = get_enrolled_sql($context, 'mod/publication:view', $currentgroup);
+                    [$esql, $params] = get_enrolled_sql($context, 'mod/publication:view', $currentgroup);
                     $showall = false;
 
-                    if (has_capability('mod/publication:approve', $context) ||
-                        has_capability('mod/publication:grantextension', $context)) {
+                    if (
+                        has_capability('mod/publication:approve', $context) ||
+                        has_capability('mod/publication:grantextension', $context)
+                    ) {
                         $showall = true;
                     }
 
                     if ($showall) {
-                        $sql = 'SELECT u.id FROM {user} u '.
-                            'LEFT JOIN ('.$esql.') eu ON eu.id=u.id '.
+                        $sql = 'SELECT u.id FROM {user} u ' .
+                            'LEFT JOIN (' . $esql . ') eu ON eu.id=u.id ' .
                             'WHERE u.deleted = 0 AND eu.id=u.id';
                     } else {
-                        $sql = 'SELECT u.id FROM {user} u '.
-                            'LEFT JOIN ('.$esql.') eu ON eu.id=u.id '.
-                            'LEFT JOIN {publication_file} files ON (u.id = files.userid) '.
-                            'WHERE u.deleted = 0 AND eu.id=u.id '.
-                            'AND files.publication = '. $res->instanceid . ' ';
+                        $sql = 'SELECT u.id FROM {user} u ' .
+                            'LEFT JOIN (' . $esql . ') eu ON eu.id=u.id ' .
+                            'LEFT JOIN {publication_file} files ON (u.id = files.userid) ' .
+                            'WHERE u.deleted = 0 AND eu.id=u.id ' .
+                            'AND files.publication = ' . $res->instanceid . ' ';
 
                         $where = [];
 
@@ -518,7 +571,6 @@ class local_downloadcenter_factory {
                         $auser = $DB->get_record('user', ['id' => $auserid], $userfields);
 
                         foreach ($records as $record) {
-
                             $hasteacherapproval = !$res->resource->obtainteacherapproval || $record->teacherapproval == 1;
                             $hasstudentapproval = !$res->resource->obtainstudentapproval || $record->studentapproval == 1;
                             $haspermission = $auser->id == $USER->id || $hasteacherapproval && $hasstudentapproval;
@@ -532,7 +584,7 @@ class local_downloadcenter_factory {
                                 $fileext = strstr($file->get_filename(), '.');
                                 $fileoriginal = str_replace($fileext, '', $file->get_filename());
                                 $fileforzipname = clean_filename(($viewfullnames ? (fullname($auser) . '_') : '') .
-                                    $fileoriginal.'_' . $auserid . $fileext);
+                                    $fileoriginal . '_' . $auserid . $fileext);
                                 $fileforzipname = $resdir . '/' . self::shorten_filename($fileforzipname);
                                 // Save file name to array for zipping.
                                 $filelist[$fileforzipname] = $file;
@@ -540,9 +592,11 @@ class local_downloadcenter_factory {
                         }
                     } // End of foreach.
                 } else if ($res->modname == 'page') {
-                    $fsfiles = $fs->get_area_files($context->id,
+                    $fsfiles = $fs->get_area_files(
+                        $context->id,
                         'mod_page',
-                        'content');
+                        'content'
+                    );
                     if (count($fsfiles) > 0) {
                         foreach ($fsfiles as $file) {
                             if ($file->get_filesize() == 0) {
@@ -561,21 +615,27 @@ class local_downloadcenter_factory {
                     $content = str_replace('@@PLUGINFILE@@', 'data', $res->resource->content);
                     $content = self::convert_content_to_html_doc($res->name, $content);
                     $filelist[$filename] = [$content]; // Needs to be array to be saved as file.
-
                 } else if ($res->modname == 'book' && !$modbookmissing) {
+                    require_capability('mod/book:read', $context);
+                    require_capability('booktool/print:print', $context);
                     $book = $res->resource;
                     $cm = $res->cm;
                     $chapters = book_preload_chapters($book);
+                    // Match the print view: hidden chapters are not part of the exported book.
+                    $visiblechapters = array_filter($chapters, fn($chapter) => !$chapter->hidden);
 
-                    $fsfiles = $fs->get_area_files($context->id,
+                    $fsfiles = $fs->get_area_files(
+                        $context->id,
                         'mod_book',
-                        'chapter');
+                        'chapter'
+                    );
                     if (count($fsfiles) > 0) {
                         foreach ($fsfiles as $file) {
-                            if ($file->get_filesize() == 0) {
+                            if ($file->get_filesize() == 0 || !isset($visiblechapters[$file->get_itemid()])) {
                                 continue;
                             }
-                            $filename = $resdir . '/data' . $file->get_filepath() . self::shorten_filename($file->get_filename());
+                            // Preserve chapter boundaries and filenames so exported links resolve without collisions.
+                            $filename = $resdir . '/data/' . $file->get_itemid() . $file->get_filepath() . $file->get_filename();
                             $filelist[$filename] = $file;
                         }
                     }
@@ -599,14 +659,14 @@ class local_downloadcenter_factory {
                     $toc = $bookrenderer->render_print_book_toc($chapters, $book, $cm);
                     $content .= $toc;
                     // Chapters!
-                    $link1 = $CFG->wwwroot.'/mod/book/view.php?id='.$this->course->id.'&chapterid=';
-                    $link2 = $CFG->wwwroot.'/mod/book/view.php?id='.$this->course->id;
+                    $link1 = $CFG->wwwroot . '/mod/book/view.php?id=' . $this->course->id . '&chapterid=';
+                    $link2 = $CFG->wwwroot . '/mod/book/view.php?id=' . $this->course->id;
                     foreach ($chapters as $ch) {
                         $chapter = $allchapters[$ch->id];
                         if ($chapter->hidden) {
                             continue;
                         }
-                        $content .= '<div class="book_chapter"><a name="ch'.$ch->id.'"></a>';
+                        $content .= '<div class="book_chapter"><a name="ch' . $ch->id . '"></a>';
                         $title = book_get_chapter_title($chapter->id, $chapters, $book, $context);
                         if (!$book->customtitles) {
                             if (!$chapter->subchapter) {
@@ -618,17 +678,22 @@ class local_downloadcenter_factory {
                         $chaptercontent = str_replace($link1, '#ch', $chapter->content);
                         $chaptercontent = str_replace($link2, '#top', $chaptercontent);
 
-                        $chaptercontent = str_replace('@@PLUGINFILE@@', 'data', $chaptercontent);
-                        $content .= format_text($chaptercontent,
+                        $chaptercontent = str_replace(
+                            '@@PLUGINFILE@@',
+                            'data/' . $chapter->id,
+                            $chaptercontent
+                        );
+                        $content .= format_text(
+                            $chaptercontent,
                             $chapter->contentformat,
-                            ['noclean' => true, 'context' => $context]);
+                            ['noclean' => true, 'context' => $context]
+                        );
                         $content .= '</div>';
                         $content .= '<a href="#toc">&uarr; ' . get_string('top', 'mod_book') . '</a>';
                     }
                     $content = self::convert_content_to_html_doc($res->name, $content);
                     $filelist[$filename] = [$content]; // Needs to be array to be saved as file.
                 } else if ($res->modname == 'lightboxgallery') {
-
                     $fs = get_file_storage();
                     $files = $fs->get_area_files($context->id, 'mod_lightboxgallery', 'gallery_images');
 
@@ -643,10 +708,13 @@ class local_downloadcenter_factory {
                 } else if ($res->modname == 'assign') {
                     require_once($CFG->dirroot . '/mod/assign/locallib.php');
                     require_once($CFG->dirroot . '/mod/assign/externallib.php');
-                    $isstudent = !has_capability('mod/assign:viewgrades', $context);
+                    require_capability('mod/assign:view', $context);
+                    $assign = new assign($context, $res->cm, $this->course);
+                    $assign->update_effective_access($USER->id);
+                    $isstudent = !has_any_capability(['mod/assign:viewgrades', 'mod/assign:grade'], $context);
 
-                    if ($res->resource->allowsubmissionsfromdate < time() || $res->resource->alwaysshowdescription) {
-                        if (!$isstudent || ($isstudent && $res->resource->submissionattachments == false)) {
+                    if ($assign->show_intro()) {
+                        if ($assign->should_provide_intro_attachments($USER->id)) {
                             $fsfiles = $fs->get_area_files($context->id, 'mod_assign', 'introattachment', 0, 'id', false);
                             foreach ($fsfiles as $file) {
                                 if ($file->get_filesize() == 0) {
@@ -656,26 +724,23 @@ class local_downloadcenter_factory {
                                     self::shorten_filename($file->get_filename());
                                 $filelist[$filename] = $file;
                             }
-                            $fsfiles = $fs->get_area_files($context->id, 'mod_assign', 'intro', 0, 'id', false);
-                            foreach ($fsfiles as $file) {
-                                if ($file->get_filesize() == 0) {
-                                    continue;
-                                }
-                                $filename = $resdir . '/intro/files' . $file->get_filepath() .
-                                    self::shorten_filename($file->get_filename());
-                                $filelist[$filename] = $file;
-                            }
-
-                            $introtitle = get_string('description') . ' ' . $res->name;
-
-                            $introcontent = str_replace('@@PLUGINFILE@@', 'files', $res->resource->intro);
-                            $introcontent = self::convert_content_to_html_doc($introtitle, $introcontent);
-                            $filelist[$resdir . '/intro/intro.html'] = [$introcontent];
                         }
+                        $fsfiles = $fs->get_area_files($context->id, 'mod_assign', 'intro', 0, 'id', false);
+                        foreach ($fsfiles as $file) {
+                            if ($file->get_filesize() == 0) {
+                                continue;
+                            }
+                            $filename = $resdir . '/intro/files' . $file->get_filepath() .
+                                self::shorten_filename($file->get_filename());
+                            $filelist[$filename] = $file;
+                        }
+                        $introtitle = get_string('description') . ' ' . $res->name;
+                        $introcontent = str_replace('@@PLUGINFILE@@', 'files', $assign->get_instance()->intro);
+                        $introcontent = self::convert_content_to_html_doc($introtitle, $introcontent);
+                        $filelist[$resdir . '/intro/intro.html'] = [$introcontent];
                     }
 
                     $submissionsstr = get_string('gradeitem:submissions', 'assign');
-                    $assign = new assign($context, null, null);
                     $assignplugins = $assign->get_submission_plugins();
                     $feedbackplugins = $assign->get_feedback_plugins();
 
@@ -684,21 +749,61 @@ class local_downloadcenter_factory {
                         // When student, fetch only own submissions!
                         $submissions = $assign->get_all_submissions($USER->id);
                     } else {
-                        $submissions = $DB->get_records('assign_submission', $params, 'attemptnumber ASC');
+                        $submissions = [];
+                        $participants = [];
+                        if ($assign->can_view_grades()) {
+                            if (
+                                groups_get_activity_groupmode($res->cm) == SEPARATEGROUPS &&
+                                    !has_capability('moodle/site:accessallgroups', $context)
+                            ) {
+                                foreach (groups_get_activity_allowed_groups($res->cm) as $group) {
+                                    $participants += $assign->list_participants($group->id, true);
+                                }
+                            } else {
+                                $participants = $assign->list_participants(0, true);
+                            }
+                            $submissions = $DB->get_records('assign_submission', $params, 'attemptnumber ASC');
+                        }
                     }
                     foreach ($submissions as $submission) {
+                        if (!$isstudent) {
+                            if ($submission->userid) {
+                                if (
+                                    !isset($participants[$submission->userid]) ||
+                                        !$assign->can_view_submission($submission->userid)
+                                ) {
+                                    continue;
+                                }
+                            } else {
+                                $members = $assign->get_submission_group_members($submission->groupid, true, true);
+                                $permitted = false;
+                                foreach ($members as $member) {
+                                    if (isset($participants[$member->id]) && $assign->can_view_submission($member->id)) {
+                                        $permitted = true;
+                                        break;
+                                    }
+                                }
+                                if (!$permitted) {
+                                    continue;
+                                }
+                            }
+                        }
                         $user = null;
                         $group = null;
                         if ($submission->userid != 0) {
                             $user = $DB->get_record('user', ['id' => $submission->userid]);
-                            $fullname = $resdir.  '/' . $submissionsstr . '/' . self::shorten_filename(fullname($user));
+                            $displayname = $assign->is_blind_marking() ?
+                                get_string('participant', 'assign') . ' ' . $assign->get_uniqueid_for_user($user->id) :
+                                fullname($user);
+                            $fullname = $resdir . '/' . $submissionsstr . '/' .
+                                self::shorten_filename($displayname);
                         } else if ($submission->groupid != 0) {
                             $group = $DB->get_record('groups', ['id' => $submission->groupid]);
                             $groupname = get_string('group', 'group') . ': ' . $group->name;
-                            $fullname = $resdir.  '/' . $submissionsstr . '/' . self::shorten_filename($groupname);
+                            $fullname = $resdir .  '/' . $submissionsstr . '/' . self::shorten_filename($groupname);
                         } else {
                             $groupname = get_string('group', 'group') . ': ' . get_string('defaultteam', 'assign');
-                            $fullname = $resdir.  '/' . $submissionsstr . '/' . self::shorten_filename($groupname);
+                            $fullname = $resdir .  '/' . $submissionsstr . '/' . self::shorten_filename($groupname);
                         }
 
                         // Submission!
@@ -708,11 +813,17 @@ class local_downloadcenter_factory {
                             }
 
                             // Subtype is 'assignsubmission', type is currently 'file' or 'onlinetext'.
-                            $component = $assignplugin->get_subtype().'_'.$assignplugin->get_type();
+                            $component = $assignplugin->get_subtype() . '_' . $assignplugin->get_type();
                             $fileareas = $assignplugin->get_file_areas();
                             foreach ($fileareas as $filearea => $name) {
-                                $areafiles = $fs->get_area_files($context->id, $component,
-                                    $filearea, $submission->id, 'itemid, filepath, filename', false);
+                                $areafiles = $fs->get_area_files(
+                                    $context->id,
+                                    $component,
+                                    $filearea,
+                                    $submission->id,
+                                    'itemid, filepath, filename',
+                                    false
+                                );
                                 if ($areafiles) {
                                     foreach ($areafiles as $file) {
                                         $filename = $fullname . $file->get_filepath() .
@@ -749,11 +860,17 @@ class local_downloadcenter_factory {
                                 if (!$feedbackplugin->is_enabled() || !$feedbackplugin->is_visible()) {
                                     continue;
                                 }
-                                $component = $feedbackplugin->get_subtype().'_'.$feedbackplugin->get_type();
+                                $component = $feedbackplugin->get_subtype() . '_' . $feedbackplugin->get_type();
                                 $fileareas = $feedbackplugin->get_file_areas();
                                 foreach ($fileareas as $filearea => $name) {
-                                    $areafiles = $fs->get_area_files($context->id, $component,
-                                        $filearea, $feedback->grade->id, 'itemid, filepath, filename', false);
+                                    $areafiles = $fs->get_area_files(
+                                        $context->id,
+                                        $component,
+                                        $filearea,
+                                        $feedback->grade->id,
+                                        'itemid, filepath, filename',
+                                        false
+                                    );
                                     if ($areafiles) {
                                         foreach ($areafiles as $file) {
                                             $filename = $fullname . $file->get_filepath() .
@@ -787,21 +904,23 @@ class local_downloadcenter_factory {
                     $course = $this->course;
                     $cm = $res->cm;
                     $content = '';
+                    $permittedentries = [];
                     ob_start();
                     $sitename = get_string("site") . ': <span class="strong">' . format_string($SITE->fullname) . '</span>';
                     echo html_writer::tag('div', $sitename, ['class' => 'sitename']);
 
                     $coursename = get_string("course") . ': <span class="strong">' .
-                        format_string($course->fullname) .' ('. format_string($course->shortname) . ')</span>';
+                        format_string($course->fullname) . ' (' . format_string($course->shortname) . ')</span>';
                     echo html_writer::tag('div', $coursename, ['class' => 'coursename']);
 
                     $modname = get_string("modulename", "glossary") . ': <span class="strong">' .
                         format_string($glossary->name, true) . '</span>';
                     echo html_writer::tag('div', $modname, ['class' => 'modname']);
 
-                    list($allentries, $count) = glossary_get_entries_by_letter($glossary, $context, 'ALL', 0, 0);
-                    if ( $allentries ) {
+                    [$allentries, $count] = glossary_get_entries_by_letter($glossary, $context, 'ALL', 0, null);
+                    if ($allentries) {
                         foreach ($allentries as $entry) {
+                            $permittedentries[] = $entry->id;
                             $pivot = $entry->{$pivotkey};
                             $upperpivot = core_text::strtoupper($pivot);
                             $pivottoshow = core_text::strtoupper(format_string($pivot, true, $fmtoptions));
@@ -837,30 +956,17 @@ class local_downloadcenter_factory {
                     $filelist[$filename] = [$content];
                     $filelist[$resdir . '/css/styles.css'] = $CFG->dirroot . '/mod/glossary/styles.css';
 
-                    // Handle attachments.
-                    $fsfiles = $fs->get_area_files($context->id,
-                        'mod_glossary',
-                        'attachment');
-                    if (count($fsfiles) > 0) {
-                        foreach ($fsfiles as $file) {
-                            if ($file->get_filesize() == 0) {
-                                continue;
+                    // Fetch files only for the entries included by the normal visibility query.
+                    foreach (['attachment', 'entry'] as $filearea) {
+                        foreach ($permittedentries as $entryid) {
+                            $fsfiles = $fs->get_area_files($context->id, 'mod_glossary', $filearea, $entryid, 'id', false);
+                            foreach ($fsfiles as $file) {
+                                if ($file->get_filesize() == 0) {
+                                    continue;
+                                }
+                                $filename = $resdir . '/data/' . $filearea . '/' . $entryid . '/' . $file->get_filename();
+                                $filelist[$filename] = $file;
                             }
-                            $filename = $resdir . '/data/attachment/' . $file->get_itemid() . '/' . $file->get_filename();
-                            $filelist[$filename] = $file;
-                        }
-                    }
-                    // Handle entries.
-                    $fsfiles = $fs->get_area_files($context->id,
-                        'mod_glossary',
-                        'entry');
-                    if (count($fsfiles) > 0) {
-                        foreach ($fsfiles as $file) {
-                            if ($file->get_filesize() == 0) {
-                                continue;
-                            }
-                            $filename = $resdir . '/data/entry/' . $file->get_itemid() . '/' . $file->get_filename();
-                            $filelist[$filename] = $file;
                         }
                     }
                 } else if ($res->modname == 'etherpadlite') {
@@ -901,35 +1007,16 @@ class local_downloadcenter_factory {
                     }
                 }
 
+                $budget->add_files(array_diff_key($filelist, $filesbefore));
+
                 if (!$this->is_subsection_resource($res)) {
                     $resprefixid++;
                 }
             }
         }
 
-        \core\session\manager::write_close();
-
-        $filename = sprintf('%s_%s.zip', $this->course->shortname, userdate(time(), '%Y%m%d_%H%M'));
-
-        $zipwriter = \core_files\archive_writer::get_stream_writer($filename, \core_files\archive_writer::ZIP_WRITER);
-
-        // Stream the files into the zip.
-        foreach ($filelist as $pathinzip => $file) {
-            if ($file instanceof \stored_file) {
-                // Most of cases are \stored_file.
-                $zipwriter->add_file_from_stored_file($pathinzip, $file);
-            } else if (is_array($file)) {
-                // Save $file as contents, from onlinetext subplugin.
-                $content = reset($file);
-                $zipwriter->add_file_from_string($pathinzip, $content);
-            } else if (is_string($file)) {
-                $zipwriter->add_file_from_filepath($pathinzip, $file);
-            }
-        }
-
-        // Finish the archive.
-        $zipwriter->finish();
-        die;
+        \local_downloadcenter\local\export_limits::check($filelist);
+        return $filelist;
     }
 
     /**
@@ -970,7 +1057,7 @@ class local_downloadcenter_factory {
             if (!isset($data['item_topic_' . $sectionid])) {
                 continue;
             }
-            $filtered[$sectionid] = new stdClass;
+            $filtered[$sectionid] = new stdClass();
             $filtered[$sectionid]->title = $info->title;
             $filtered[$sectionid]->res = [];
             foreach ($info->res as $res) {
@@ -1016,12 +1103,16 @@ class local_downloadcenter_factory {
      * @return string
      */
     public static function convert_content_to_html_doc($title, $content, $additionalhead = '') {
+        \local_downloadcenter\local\export_limits::check_html($content);
+        $title = s($title);
+        $content = clean_text($content, FORMAT_HTML, ['allowid' => true]);
         return <<<HTML
 <!doctype html>
 <html>
 <head>
     <title>$title</title>
     <meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; base-uri 'none'">
     $additionalhead
 </head>
 <body>
@@ -1074,7 +1165,5 @@ ul.indent {
 </body>
 CSS;
         return str_replace('</body>', $csscontent, $htmlcontent);
-
     }
-
 }

@@ -32,4 +32,3 @@ $plugin->requires  = 2024100700;
 $plugin->component = 'local_downloadcenter';
 $plugin->maturity  = MATURITY_STABLE;
 $plugin->release   = "v4.5.1";
-
