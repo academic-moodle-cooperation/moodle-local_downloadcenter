@@ -67,13 +67,6 @@ class local_downloadcenter_factory {
      * @var array
      */
     private $jsnames = [];
-    /**
-     * Array to keep track of the path duplicates to ensure unique paths.
-     * This is needed when numbering is not used, so that different sections, or subsections with the same
-     * name do not land in the same folder. Also that activites with the same name do not get overwritten.
-     * @var array
-     */
-    private $pathcount = [];
 
     /**
      * local_downloadcenter_factory constructor.
@@ -515,12 +508,12 @@ class local_downloadcenter_factory {
         }
         unset($filelist[$resdir]);
 
-        $currentextension = strtolower(pathinfo($filename, PATHINFO_EXTENSION));
-        if (empty($currentextension)) {
-            $extension = mimeinfo_from_type('extension', $file->get_mimetype());
-        } else {
-            $filename = mb_substr($filename, 0, -mb_strlen($currentextension) - 1);
-            $extension = ".{$currentextension}";
+        $extension = pathinfo($file->get_filename(), PATHINFO_EXTENSION);
+        $extension = $extension === '' ? '' : '.' . $extension;
+        if ($extension !== '' && str_ends_with(core_text::strtolower($filename), core_text::strtolower($extension))) {
+            // Retain a matching author-supplied suffix without adding it twice.
+            $extension = mb_substr($filename, -mb_strlen($extension));
+            $filename = mb_substr($filename, 0, -mb_strlen($extension));
         }
         $fullfilename = $filename . $extension;
         $filei = 1;
@@ -541,6 +534,14 @@ class local_downloadcenter_factory {
      */
     private function handle_publication($resource, $resdir, &$filelist) {
         global $DB, $USER, $CFG;
+        if ((int)$resource->resource->mode === PUBLICATION_MODE_IMPORT) {
+            $publication = new publication($resource->cm, $this->course, $resource->context);
+            if ($publication->get_mode() === PUBLICATION_MODE_ASSIGN_TEAMSUBMISSION) {
+                $this->handle_publication_team_files($publication, $resdir, $filelist);
+                return;
+            }
+        }
+
         $userfields = \core_user\fields::for_userpic();
         $context = $resource->context;
         $fs = get_file_storage();
@@ -586,7 +587,8 @@ class local_downloadcenter_factory {
             }
 
             if (!empty($where)) {
-                $sql .= ' AND ' . implode(' AND ', $where) . ' ';
+                $sql .= ' AND (u.id = :downloadcenterownerid OR (' . implode(' AND ', $where) . ')) ';
+                $params['downloadcenterownerid'] = $USER->id;
             }
             $sql .= 'GROUP BY u.id';
         }
@@ -648,6 +650,67 @@ class local_downloadcenter_factory {
     }
 
     /**
+     * Collect imported file submissions using Publication's group ownership and approval rules.
+     *
+     * @param publication $publication Student folder importing a team assignment.
+     * @param string $resdir Archive directory.
+     * @param array $filelist Archive entries.
+     */
+    private function handle_publication_team_files(publication $publication, string $resdir, array &$filelist): void {
+        global $DB, $USER;
+        $instance = $publication->get_instance();
+        $cm = $publication->get_coursemodule();
+        $context = $publication->get_context();
+        $groupingid = $DB->get_field('assign', 'teamsubmissiongroupingid', [
+            'id' => $instance->importfrom,
+            'course' => $instance->course,
+        ], MUST_EXIST);
+        $groupids = $publication->get_groups($groupingid);
+        $currentgroup = groups_get_activity_group($cm, true);
+        if ($currentgroup) {
+            $groupids = array_intersect($groupids, [$currentgroup]);
+        } else if (
+            groups_get_activity_groupmode($cm) == SEPARATEGROUPS && !has_capability('moodle/site:accessallgroups', $context)
+        ) {
+            $allowedgroups = groups_get_activity_allowed_groups($cm) ?: [];
+            $groupids = array_intersect($groupids, array_keys($allowedgroups));
+        }
+
+        $canapprove = has_capability('mod/publication:approve', $context);
+        $shownames = $canapprove || (method_exists($publication, 'get_effective_show_setting') &&
+            $publication->get_effective_show_setting('showgroupnames'));
+        $fs = get_file_storage();
+        foreach ($groupids as $groupid) {
+            $prefix = '';
+            if ($shownames) {
+                $groupname = $groupid ? groups_get_group_name($groupid) : get_string('defaultteam', 'assign');
+                $prefix = $groupname . '_';
+            }
+            // Publication stores the owning group's ID in userid for these imports.
+            $records = $DB->get_records('publication_file', [
+                'publication' => $instance->id, 'userid' => $groupid, 'type' => PUBLICATION_MODE_IMPORT,
+            ], 'id');
+            foreach ($records as $record) {
+                if (!$canapprove && !$publication->has_filepermission($record->fileid, $USER->id)) {
+                    continue;
+                }
+                $file = $fs->get_file_by_id($record->fileid);
+                if (!$file) {
+                    continue;
+                }
+                $name = clean_filename($prefix . $file->get_filename());
+                $path = $resdir . '/' . self::shorten_filename($name);
+                $counter = 2;
+                while (array_key_exists($path, $filelist)) {
+                    $suffix = $counter++ . '_';
+                    $path = $resdir . '/' . $suffix . self::shorten_filename($name, 64 - strlen($suffix));
+                }
+                $filelist[$path] = $file;
+            }
+        }
+    }
+
+    /**
      * Handles the mod type page files.
      *
      * @param mixed $resource The resource being handled.
@@ -664,12 +727,12 @@ class local_downloadcenter_factory {
                 if ($file->get_filesize() == 0) {
                     continue;
                 }
-                $filename = $resdir . '/data' . $file->get_filepath() . self::shorten_filename($file->get_filename());
+                $filename = $resdir . '/data' . $file->get_filepath() . $file->get_filename();
                 $filelist[$filename] = $file;
             }
         }
         $filename = $resdir . '.html';
-        $content = str_replace('@@PLUGINFILE@@', 'data', $resource->resource->content);
+        $content = str_replace('@@PLUGINFILE@@', rawurlencode(basename($resdir)) . '/data', $resource->resource->content);
         $content = self::convert_content_to_html_doc($resource->name, $content);
         $filelist[$filename] = [$content]; // Needs to be array to be saved as file.
     }
@@ -816,8 +879,7 @@ class local_downloadcenter_factory {
                 if ($file->get_filesize() == 0) {
                     continue;
                 }
-                $filename = $resdir . '/intro/files' . $file->get_filepath() .
-                    self::shorten_filename($file->get_filename());
+                $filename = $resdir . '/intro/files' . $file->get_filepath() . $file->get_filename();
                 $filelist[$filename] = $file;
             }
             $introtitle = get_string('description') . ' ' . $resource->name;
@@ -907,8 +969,9 @@ class local_downloadcenter_factory {
                     );
                     if ($areafiles) {
                         foreach ($areafiles as $file) {
-                            $filename = $fullname . $file->get_filepath() .
+                            $storedname = $assignplugin->get_type() === 'onlinetext' ? $file->get_filename() :
                                 self::shorten_filename($file->get_filename());
+                            $filename = $fullname . $file->get_filepath() . $storedname;
                             $filelist[$filename] = $file;
                         }
                     }
@@ -954,8 +1017,9 @@ class local_downloadcenter_factory {
                         );
                         if ($areafiles) {
                             foreach ($areafiles as $file) {
-                                $filename = $fullname . $file->get_filepath() .
+                                $storedname = $feedbackplugin->get_type() === 'comments' ? $file->get_filename() :
                                     self::shorten_filename($file->get_filename());
+                                $filename = $fullname . $file->get_filepath() . $storedname;
                                 $filelist[$filename] = $file;
                             }
                         }
@@ -1063,7 +1127,9 @@ class local_downloadcenter_factory {
                     if ($file->get_filesize() == 0) {
                         continue;
                     }
-                    $filename = $resdir . '/data/' . $filearea . '/' . $entryid . '/' . $file->get_filename();
+                    // Definition links include the file path. Attachment links use the root of the file area.
+                    $filepath = $filearea === 'entry' ? $file->get_filepath() : '/';
+                    $filename = $resdir . '/data/' . $filearea . '/' . $entryid . $filepath . $file->get_filename();
                     $filelist[$filename] = $file;
                 }
             }
@@ -1071,27 +1137,35 @@ class local_downloadcenter_factory {
     }
 
     /**
-     * Handles the mod type etherpadlite files.
+     * Fetch pad HTML through the optional module's client.
      *
-     * @param mixed $resource The resource object being handled.
-     * @param string $resdir The directory where the resource files are saved at the end in the ZIP.
-     * @param array $filelist Array of files to be included in the ZIP with its data.
-     * @return void
+     * This boundary keeps external API calls separate from export and group selection.
+     *
+     * @param string $padid Pad identifier.
+     * @return mixed The client's HTML response, or a failure value.
      */
-    private function handle_etherpadlite($resource, $resdir, &$filelist) {
+    protected function get_etherpad_html(string $padid): mixed {
         global $CFG;
-
         require_once($CFG->dirroot . '/mod/etherpadlite/lib.php');
         $etherpadconfig = get_config('etherpadlite');
-        $domain = $etherpadconfig->url;
+        $client = \mod_etherpadlite\api\client::get_instance($etherpadconfig->apikey, $etherpadconfig->url);
+        return $client->get_html($padid);
+    }
+
+    /**
+     * Handles the mod type etherpadlite files.
+     *
+     * @param mixed $resource The resource being handled.
+     * @param string $resdir The archive directory for the resource.
+     * @param array $filelist Archive paths and file contents.
+     */
+    private function handle_etherpadlite($resource, $resdir, &$filelist) {
         $padid = $resource->resource->uri;
-        // If not working, try $domain.'api' instead.
-        $etherpadclient = \mod_etherpadlite\api\client::get_instance($etherpadconfig->apikey, $domain);
         // Handle groups here.
         $groupmode = groups_get_activity_groupmode($resource->cm);
         if ($groupmode) {
             if ($groupmode == VISIBLEGROUPS || has_capability('moodle/course:managegroups', $resource->context)) {
-                $htmlcontent = $etherpadclient->get_html($padid);
+                $htmlcontent = $this->get_etherpad_html($padid);
                 if (!empty($htmlcontent)) {
                     $htmlcontent = self::append_etherpadlite_css($htmlcontent->html);
                     $filename = $resdir . '/' . self::shorten_filename($resource->name . '_' .
@@ -1101,7 +1175,7 @@ class local_downloadcenter_factory {
             }
             $allgroups = groups_get_activity_allowed_groups($resource->cm);
             foreach ($allgroups as $group) {
-                $htmlcontent = $etherpadclient->get_html($padid . $group->id);
+                $htmlcontent = $this->get_etherpad_html($padid . $group->id);
                 if (!empty($htmlcontent)) {
                     $htmlcontent = self::append_etherpadlite_css($htmlcontent->html);
                     $filename = $resdir . '/' . self::shorten_filename($resource->name . '_' . $group->name . '.html');
@@ -1109,7 +1183,7 @@ class local_downloadcenter_factory {
                 }
             }
         } else {
-            $htmlcontent = $etherpadclient->get_html($padid);
+            $htmlcontent = $this->get_etherpad_html($padid);
             if (!empty($htmlcontent)) {
                 $htmlcontent = self::append_etherpadlite_css($htmlcontent->html);
                 $filename = $resdir . '/' . self::shorten_filename($resource->name . '.html');
@@ -1132,7 +1206,7 @@ class local_downloadcenter_factory {
             $filelist = $this->create_filelist();
             \core\session\manager::write_close();
 
-            $filename = sprintf('%s_%s.zip', format_string($this->course->shortname), userdate(time(), '%Y%m%d_%H%M'));
+            $filename = $this->get_zip_filename(time());
 
             $zipwriter = \core_files\archive_writer::get_stream_writer($filename, \core_files\archive_writer::ZIP_WRITER);
 
@@ -1199,17 +1273,7 @@ class local_downloadcenter_factory {
                 'subsections' => [],
             ];
 
-            foreach ($sectionresources as $res) {
-                $res->name = html_entity_decode($res->name);
-                if ($this->is_subsection_resource($res)) {
-                    $resdir = $basedir . '/' . $res->subsectionname . '/' . self::shorten_filename(clean_filename($res->name));
-                } else {
-                    $resdir = $basedir . '/' . self::shorten_filename(clean_filename($res->name));
-                }
-                if (!$addnumbering) {
-                    // This ensures that activities with the same name do not get overwritten.
-                    $resdir = self::get_and_update_filepath($resdir, $filelist);
-                }
+            foreach ($this->activity_paths($basedir, $sectionresources, $addnumbering, $filelist) as $resdir => $res) {
                 $filelist[$resdir] = null;
                 $filepathsbefore = array_keys($filelist);
 
@@ -1274,33 +1338,52 @@ class local_downloadcenter_factory {
     }
 
     /**
-     * Ensures unique file paths in the zip by tracking and renaming duplicates.
+     * Build the archive name for an instant in the downloader's timezone.
      *
-     * If the given $filepath has already been used, appends a number to the path to make it unique.
-     * If this is the first duplicate, also renames any existing keys in $filelist to start with suffix 1.
-     *
-     * @param string $filepath The file path to check and possibly rename for uniqueness.
-     * @param array $filelist Reference to the array of file paths (keys) and files (values) being added to the zip.
-     * @return string The unique file path, possibly with a numeric suffix appended.
+     * @param int $timestamp Unix timestamp.
+     * @return string
      */
-    private function get_and_update_filepath($filepath, &$filelist) {
-        $countnumber = '';
-        if (array_key_exists($filepath, $this->pathcount)) {
-            if ($this->pathcount[$filepath] == 1) {
-                $matchingpaths = preg_grep('/^' . preg_quote($filepath, '/') . '/', array_keys($filelist));
-                foreach ($matchingpaths as $key) {
-                    $newkey = $filepath . '1' . substr($key, strlen($filepath));
-                    $filelist[$newkey] = $filelist[$key];
-                    unset($filelist[$key]);
-                }
+    protected function get_zip_filename(int $timestamp): string {
+        return sprintf('%s_%s.zip', format_string($this->course->shortname), userdate($timestamp, '%Y%m%d_%H%M', 99, false));
+    }
+
+    /**
+     * Assign archive paths before generating each activity's files and index links.
+     *
+     * @param string $basedir Section directory.
+     * @param array $resources Selected activities in course order.
+     * @param bool $addnumbering Whether names already have sequence prefixes.
+     * @param array $filelist Live archive entries, including files written between iterations.
+     * @return Generator Resource objects keyed by their final archive path.
+     */
+    private function activity_paths(string $basedir, array $resources, bool $addnumbering, array &$filelist): Generator {
+        $paths = [];
+        foreach ($resources as $key => $resource) {
+            $resource->name = html_entity_decode($resource->name);
+            $parent = $basedir;
+            if ($this->is_subsection_resource($resource)) {
+                $parent .= '/' . $resource->subsectionname;
             }
-            $this->pathcount[$filepath]++;
-            $countnumber = $this->pathcount[$filepath];
-        } else {
-            $this->pathcount[$filepath] = 1;
+            $paths[$key] = $parent . '/' . self::shorten_filename(clean_filename($resource->name));
         }
-        $filepath .= $countnumber;
-        return $filepath;
+
+        // Reserve author-chosen names, including ones like Dup1 that occur later in the section.
+        $reserved = array_count_values($paths);
+        $nextsuffix = [];
+        foreach ($paths as $key => $path) {
+            $candidate = $path;
+            if (!$addnumbering && ($reserved[$path] > 1 || array_key_exists($path, $filelist))) {
+                $number = $nextsuffix[$path] ?? 1;
+                do {
+                    $suffix = (string)$number++;
+                    $name = self::shorten_filename(basename($path), 64 - strlen($suffix));
+                    $candidate = dirname($path) . '/' . $name . $suffix;
+                } while (isset($reserved[$candidate]) || array_key_exists($candidate, $filelist));
+                $nextsuffix[$path] = $number;
+                $reserved[$candidate] = 1;
+            }
+            yield $candidate => $resources[$key];
+        }
     }
 
     /**
@@ -1311,15 +1394,36 @@ class local_downloadcenter_factory {
      * @param string $path
      */
     private function add_folder_contents(&$filelist, $folder, $path) {
+        $usednames = [];
         if (!empty($folder['subdirs'])) {
             foreach ($folder['subdirs'] as $foldername => $subfolder) {
-                $foldername = self::shorten_filename($foldername);
+                $foldername = $this->get_unique_folder_filename($foldername, $usednames);
+                $usednames[$foldername] = true;
                 $this->add_folder_contents($filelist, $subfolder, $path . '/' . $foldername);
             }
         }
         foreach ($folder['files'] as $filename => $file) {
-            $filelist[$path . '/' . self::shorten_filename($filename)] = $file;
+            $filename = $this->get_unique_folder_filename($filename, $usednames);
+            $usednames[$filename] = true;
+            $filelist[$path . '/' . $filename] = $file;
         }
+    }
+
+    /**
+     * Keep shortened file and directory names distinct within one exported folder.
+     *
+     * @param string $filename Original file or directory name.
+     * @param array $usednames Names already used in this folder.
+     * @return string
+     */
+    private function get_unique_folder_filename(string $filename, array $usednames): string {
+        $candidate = self::shorten_filename($filename);
+        $counter = 1;
+        while (isset($usednames[$candidate])) {
+            $prefix = $counter++ . '_';
+            $candidate = $prefix . self::shorten_filename($filename, 64 - strlen($prefix));
+        }
+        return $candidate;
     }
 
     /**
@@ -1373,6 +1477,11 @@ class local_downloadcenter_factory {
         $courselink = (new moodle_url('/course/view.php', ['id' => $this->course->id]))->out(false);
         $sitecontext = context_system::instance();
         $sitename = format_string($SITE->fullname, true, ['context' => $sitecontext]);
+
+        // Mustache escapes plain-text metadata; do not escape formatted entities a second time.
+        $coursename = html_entity_decode($coursename, ENT_QUOTES, 'UTF-8');
+        $courseshortname = html_entity_decode($courseshortname, ENT_QUOTES, 'UTF-8');
+        $sitename = html_entity_decode($sitename, ENT_QUOTES, 'UTF-8');
 
         $summarydata = (object) [
             'courselink' => s($courselink),
@@ -1669,8 +1778,12 @@ class local_downloadcenter_factory {
         if (mb_strlen($filename) <= $maxlength) {
             return $filename;
         }
-        $limit = round($maxlength / 2) - 1;
-        return mb_substr($filename, 0, $limit) . '___' . mb_substr($filename, (1 - $limit));
+        if ($maxlength <= 3) {
+            return mb_substr($filename, 0, max(0, $maxlength));
+        }
+        $startlength = (int)ceil(($maxlength - 3) / 2);
+        $endlength = $maxlength - 3 - $startlength;
+        return mb_substr($filename, 0, $startlength) . '___' . ($endlength ? mb_substr($filename, -$endlength) : '');
     }
 
     /**

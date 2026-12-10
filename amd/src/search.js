@@ -33,7 +33,7 @@ const search = (searchValue) => {
                 cm.elem.classList.add('d-none');
             }
         });
-        if (foundInTopic) {
+        if (showAll || foundInTopic) {
             topic.visible = true;
             topic.elem.classList.remove('d-none');
         } else {
