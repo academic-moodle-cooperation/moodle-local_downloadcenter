@@ -28,10 +28,6 @@ require_once(__DIR__ . '/../../config.php');
 require_once(__DIR__ . '/locallib.php');
 require_once(__DIR__ . '/download_form.php');
 
-// Raise timelimit as this could take a while for big archives.
-core_php_time_limit::raise();
-raise_memory_limit(MEMORY_HUGE);
-
 $courseid = required_param('courseid', PARAM_INT);
 
 $course = $DB->get_record('course', ['id' => $courseid], '*', MUST_EXIST);
@@ -53,17 +49,18 @@ $userresources = $downloadcenter->get_resources_for_user();
 
 $PAGE->requires->js_call_amd('local_downloadcenter/modfilter', 'init', $downloadcenter->get_js_modnames());
 
-$downloadform = new local_downloadcenter_download_form(null,
+$downloadform = new local_downloadcenter_download_form(
+    null,
     ['res' => $userresources],
     'post',
     '',
-    ['data-double-submit-protection' => 'off']);
+    ['data-double-submit-protection' => 'off']
+);
 
 $PAGE->set_title(get_string('navigationlink', 'local_downloadcenter') . ': ' . $course->fullname);
 $PAGE->set_heading($course->fullname);
 
 if ($data = $downloadform->get_data()) {
-
     $event = \local_downloadcenter\event\zip_downloaded::create([
         'objectid' => $PAGE->course->id,
         'context' => $PAGE->context,

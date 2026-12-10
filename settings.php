@@ -26,7 +26,6 @@
 defined('MOODLE_INTERNAL') || die();
 
 if ($hassiteconfig) {
-
     $settings = new admin_settingpage('local_downloadcenter', get_string('settings_title', 'local_downloadcenter'));
     $ADMIN->add('localplugins', $settings);
 
@@ -36,4 +35,13 @@ if ($hassiteconfig) {
         get_string('exclude_empty_topics_help', 'local_downloadcenter'),
         0
     ));
+    foreach (['maxexportsize' => 256, 'maxexportfiles' => 10000, 'maxexportseconds' => 300] as $name => $default) {
+        $settings->add(new admin_setting_configtext(
+            'local_downloadcenter/' . $name,
+            get_string($name, 'local_downloadcenter'),
+            get_string($name . '_desc', 'local_downloadcenter'),
+            $default,
+            PARAM_INT
+        ));
+    }
 }
