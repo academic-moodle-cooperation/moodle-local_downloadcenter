@@ -1,6 +1,18 @@
 CHANGELOG
 =========
 
+5.1.1 (2026-10-31)
+------------------
+* [FIXED] Limit glossary attachments and embedded files to entries visible to the downloader.
+* [FIXED] Exclude hidden book chapter files and enforce book read and print permissions.
+* [FIXED] Restrict assignment submission exports to permitted groups and enrolled participants.
+* [FIXED] Preserve anonymous participant identities in assignment exports until disclosure is
+  permitted.
+* [FIXED] Respect assignment opening-date overrides and introductory attachment visibility rules.
+* [FIXED] Remove active content from generated HTML exports and escape document titles.
+* [FEATURE] Add administrator settings for maximum export size, file count and execution time.
+* [CHANGED] Allow only one export per course at a time to limit concurrent server load.
+
 5.1.0 (2025-10-06)
 ------------------
 * Moodle 5.1 compatible version
