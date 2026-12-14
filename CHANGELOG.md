@@ -1,6 +1,25 @@
 CHANGELOG
 =========
 
+5.3.0 (2026-11-30)
+------------------
+* Moodle 5.3 compatible
+* [FIXED] Limit glossary attachments and embedded files to entries visible to the downloader.
+* [FIXED] Exclude hidden book chapter files and enforce book read and print permissions.
+* [FIXED] Restrict assignment submission exports to permitted groups and enrolled participants.
+* [FIXED] Preserve anonymous participant identities in assignment exports until disclosure is permitted.
+* [FIXED] Respect assignment opening-date overrides and introductory attachment visibility rules.
+* [FIXED] Remove active content from generated HTML exports and escape document titles.
+* [FEATURE] Add administrator settings for maximum export size, file count and execution time.
+* [CHANGED] Allow only one export per course at a time to limit concurrent server load.
+* [FIXED] Prevent duplicate activity names from overwriting files or breaking table-of-contents links.
+* [FIXED] Prevent shortened file and folder names from colliding or exceeding the length limit.
+* [FIXED] Display special characters in course and site names correctly in the ZIP table of contents.
+* [FIXED] Use eight-digit ZIP dates and preserve uploaded file extensions.
+* [FIXED] Include students' own pending uploads and imported team files in Student folder exports.
+* [FIXED] Repair offline file links in Page, Glossary and Assignment exports.
+* [FIXED] Restore empty sections when clearing the search.
+
 5.2.0 (2026-04-20)
 ------------------
 * Moodle 5.2 compatible version

@@ -25,8 +25,8 @@
 
 defined('MOODLE_INTERNAL') || die();
 
-$plugin->version   = 2026042000;
-$plugin->requires  = 2026042000;
+$plugin->version   = 2026113000;
+$plugin->requires  = 2026100500;
 $plugin->component = 'local_downloadcenter';
 $plugin->maturity  = MATURITY_STABLE;
-$plugin->release   = "v5.2.0";
+$plugin->release   = "v5.3.0";
