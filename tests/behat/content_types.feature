@@ -47,6 +47,29 @@ Feature: Content types in the Download center ZIP
     And the Downloadcenter ZIP entry "Materials/Image page/data/gd-logo.png" should match fixture "lib/tests/fixtures/gd-logo.png"
     And the Downloadcenter ZIP entry "Materials/Image page.html" should contain "data/gd-logo.png"
 
+  Scenario Outline: Embedded images use the cleaned page directory in the ZIP
+    Given the following "activities" exist:
+      | activity | name    | course | section | content                                           |
+      | page     | <title> | C1     | 1       | <img src="@@PLUGINFILE@@/gd-logo.png" alt="logo"> |
+    And the following Downloadcenter activity files exist:
+      | activity | name    | filearea | source                         |
+      | page     | <title> | content  | lib/tests/fixtures/gd-logo.png |
+    And I am on the "C1" "local_downloadcenter > Download center" page logged in as "student1"
+    And I set the field "Add numbering to files and folders" to "<numbering>"
+    When I download the selected Downloadcenter resources
+    Then the Downloadcenter ZIP entry "<path>.html" should contain "<encoded>/data/gd-logo.png"
+    And the Downloadcenter ZIP entry "<path>/data/gd-logo.png" should match fixture "lib/tests/fixtures/gd-logo.png"
+    And every relative link in the Downloadcenter ZIP entry "<path>.html" should point to a ZIP entry
+    And every relative link in the Downloadcenter ZIP entry "index.html" should point to a ZIP entry
+
+    Examples:
+      | title              | numbering | path                         | encoded                  |
+      | Issue 19 - p_q?r:s | 0         | Materials/Issue 19 - p_q_rs  | Issue%2019%20-%20p_q_rs  |
+      | Week*? #1          | 1         | 1_Materials/1_Week__ #1     | 1_Week__%20%231          |
+      | A+B?100%           | 0         | Materials/A+B_100%          | A%2BB_100%25             |
+      | %20?literal        | 0         | Materials/%20_literal       | %2520_literal            |
+      | Übung*             | 1         | 1_Materials/1_Übung_        | 1_%C3%9Cbung_            |
+
   Scenario: A book is downloaded as one HTML file with all chapters
     Given the following "activities" exist:
       | activity | name      | course | section |

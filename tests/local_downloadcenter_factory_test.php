@@ -241,6 +241,33 @@ final class local_downloadcenter_factory_test extends \advanced_testcase {
     }
 
     /**
+     * The chapter image URL and index must both use the directory name written by the ZIP writer.
+     */
+    public function test_book_image_uses_cleaned_directory(): void {
+        $generator = $this->getDataGenerator();
+        $book = $generator->create_module('book', [
+            'course' => $this->course->id, 'section' => 1, 'name' => 'Book *a?b:c',
+        ]);
+        $chapter = $generator->get_plugin_generator('mod_book')->create_chapter([
+            'bookid' => $book->id, 'title' => 'Diagram', 'contentformat' => FORMAT_HTML,
+            'content' => '<img src="@@PLUGINFILE@@/diagram.png" alt="Diagram">',
+        ]);
+        get_file_storage()->create_file_from_string([
+            'contextid' => \context_module::instance($book->cmid)->id, 'component' => 'mod_book',
+            'filearea' => 'chapter', 'itemid' => $chapter->id, 'filepath' => '/', 'filename' => 'diagram.png',
+        ], 'Diagram bytes');
+
+        $files = $this->export('studentb');
+        $htmlpaths = array_filter(array_keys($files), fn($path) => str_ends_with($path, '/Book _a_bc.html'));
+        $this->assertCount(1, $htmlpaths);
+        $htmlpath = reset($htmlpaths);
+        $image = 'Book%20_a_bc/data/' . $chapter->id . '/diagram.png';
+        $this->assertStringContainsString('src="' . $image . '"', $files[$htmlpath][0]);
+        $this->assertSame('Diagram bytes', $files[dirname($htmlpath) . '/' . rawurldecode($image)]->get_content());
+        $this->assertStringContainsString('/Book%20_a_bc.html"', $files['index.html'][0]);
+    }
+
+    /**
      * Book capability cases.
      *
      * @return array

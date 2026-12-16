@@ -137,6 +137,88 @@ Feature: ZIP archive structure of the Download center
     And the Downloadcenter ZIP entry "Materials/Dup1.txt" should match fixture "local/downloadcenter/tests/fixtures/downloadcenter_a.txt"
     And the Downloadcenter ZIP entry "Materials/Dup2.txt" should match fixture "local/downloadcenter/tests/fixtures/downloadcenter_b.txt"
 
+  Scenario Outline: Cleaned section and file names keep distinct contents and index links
+    Given the following Downloadcenter sections exist:
+      | course | section | name |
+      | C1     | 2       | x_y  |
+      | C1     | 3       | x?y  |
+    And the following "activities" exist:
+      | activity | name  | course | section | defaultfilename                                          | uploaded |
+      | resource | Pair_ | C1     | 2       | local/downloadcenter/tests/fixtures/downloadcenter_a.txt | 1        |
+      | resource | Pair? | C1     | 2       | local/downloadcenter/tests/fixtures/downloadcenter_b.txt | 1        |
+      | resource | Pair_ | C1     | 3       | local/downloadcenter/tests/fixtures/downloadcenter_b.txt | 1        |
+    And I am on the "C1" "local_downloadcenter > Download center" page logged in as "teacher1"
+    And I set the field with xpath "//input[@name='item_topic_1']" to ""
+    And I set the field "Add numbering to files and folders" to "<numbering>"
+    When I download the selected Downloadcenter resources
+    Then the Downloadcenter ZIP entry "<first>" should match fixture "local/downloadcenter/tests/fixtures/downloadcenter_a.txt"
+    And the Downloadcenter ZIP entry "<second>" should match fixture "local/downloadcenter/tests/fixtures/downloadcenter_b.txt"
+    And the Downloadcenter ZIP entry "<third>" should match fixture "local/downloadcenter/tests/fixtures/downloadcenter_b.txt"
+    And the Downloadcenter ZIP entry "index.html" should contain "./<first>"
+    And the Downloadcenter ZIP entry "index.html" should contain "./<second>"
+    And the Downloadcenter ZIP entry "index.html" should contain "./<third>"
+    And every relative link in the Downloadcenter ZIP entry "index.html" should point to a ZIP entry
+
+    Examples:
+      | numbering | first             | second            | third             |
+      | 0         | x_y1/Pair_1.txt   | x_y1/Pair_2.txt   | x_y2/Pair_.txt    |
+      | 1         | 1_x_y/1_Pair_.txt | 1_x_y/2_Pair_.txt | 2_x_y/1_Pair_.txt |
+
+  Scenario Outline: Downloading colliding names without an index preserves just the selected files
+    Given the following "activities" exist:
+      | activity | name  | course | section | defaultfilename                                          | uploaded |
+      | resource | Pair? | C1     | 1       | local/downloadcenter/tests/fixtures/downloadcenter_a.txt | 1        |
+      | resource | Pair* | C1     | 1       | local/downloadcenter/tests/fixtures/downloadcenter_b.txt | 1        |
+    And I am on the "C1" "local_downloadcenter > Download center" page logged in as "student1"
+    And I set the field "Create table of contents" to ""
+    And I set the field "Test File" to ""
+    And I set the field "Test Page" to ""
+    And I set the field "Pair?" to "<first>"
+    And I set the field "Pair*" to "<second>"
+    When I download the selected Downloadcenter resources
+    Then the Downloadcenter ZIP should contain exactly:
+      | Materials/Pair_.txt |
+    And the Downloadcenter ZIP entry "Materials/Pair_.txt" should match fixture "local/downloadcenter/tests/fixtures/<fixture>"
+
+    Examples:
+      | first | second | fixture              |
+      | 1     | 0      | downloadcenter_a.txt |
+      | 0     | 1      | downloadcenter_b.txt |
+
+  Scenario: Numbered section names are reserved before duplicate sections are renamed
+    Given the following Downloadcenter sections exist:
+      | course | section | name     |
+      | C1     | 1       | Example  |
+      | C1     | 2       | Example  |
+      | C1     | 3       | Example1 |
+    And the following "activities" exist:
+      | activity | name      | course | section | content       |
+      | page     | Test Page | C1     | 2       | Second marker |
+      | page     | Test Page | C1     | 3       | Third marker  |
+    And I am on the "C1" "local_downloadcenter > Download center" page logged in as "teacher1"
+    When I download the selected Downloadcenter resources
+    Then the Downloadcenter ZIP entry "Example2/Test Page.html" should contain "Page marker 4711"
+    And the Downloadcenter ZIP entry "Example3/Test Page.html" should contain "Second marker"
+    And the Downloadcenter ZIP entry "Example1/Test Page.html" should contain "Third marker"
+    And every relative link in the Downloadcenter ZIP entry "index.html" should point to a ZIP entry
+
+  Scenario: A subsection and a sibling Folder keep separate files after cleaning
+    Given the following "activities" exist:
+      | activity   | name  | course | section | defaultfilename                                          | uploaded |
+      | subsection | Lab/1 | C1     | 1       |                                                          |          |
+      | resource   | Notes | C1     | 4       | local/downloadcenter/tests/fixtures/downloadcenter_a.txt | 1        |
+      | folder     | Lab1  | C1     | 1       |                                                          |          |
+    And the following Downloadcenter activity files exist:
+      | activity | name | filearea | filename  | source                                                   |
+      | folder   | Lab1 | content  | Notes.txt | local/downloadcenter/tests/fixtures/downloadcenter_b.txt |
+    And I am on the "C1" "local_downloadcenter > Download center" page logged in as "teacher1"
+    When I download the selected Downloadcenter resources
+    Then the Downloadcenter ZIP entry "Materials/Lab1/Notes.txt" should match fixture "local/downloadcenter/tests/fixtures/downloadcenter_a.txt"
+    And the Downloadcenter ZIP entry "Materials/Lab11/Notes.txt" should match fixture "local/downloadcenter/tests/fixtures/downloadcenter_b.txt"
+    And the Downloadcenter ZIP entry "index.html" should contain "./Materials/Lab1/Notes.txt"
+    And the Downloadcenter ZIP entry "index.html" should contain "./Materials/Lab11/Notes.txt"
+    And every relative link in the Downloadcenter ZIP entry "index.html" should point to a ZIP entry
+
   Scenario: Subsection content is put in a nested folder
     Given the following "activities" exist:
       | activity   | name         | course | section | defaultfilename                                          | uploaded |

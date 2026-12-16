@@ -681,6 +681,9 @@ class behat_local_downloadcenter extends behat_base {
                 if ($name === false || $content === false) {
                     throw new ExpectationException('Could not read a ZIP entry.', $this->getSession());
                 }
+                if (array_key_exists($name, $files)) {
+                    throw new ExpectationException('Duplicate ZIP entry: ' . $name, $this->getSession());
+                }
                 $files[$name] = $content;
             }
         } finally {
