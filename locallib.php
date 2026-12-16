@@ -335,63 +335,63 @@ class local_downloadcenter_factory {
     }
 
     /**
-     * Builds a dictionary of section base directory names that have duplicates.
-     * Key is the cleaned section title, value is 1 if duplicate, 0 otherwise.
-     * Needed to preprocess the section names (to avoid overwriting duplicates).
+     * Match ZipStream's wildcard replacement before comparing names or building links.
      *
-     * @param array $sections
-     * @return array
+     * @param string $path Cleaned file name or archive path.
+     * @return string
      */
-    private function return_duplicates_dictionary($sections) {
-        $titlecounts = [];
-        // Count occurrences of each cleaned section title.
-        foreach ($sections as $section) {
-            if (!isset($section->title)) {
-                continue;
-            }
-            $title = html_entity_decode($section->title);
-            $basedir = clean_filename($title);
-            if (!isset($titlecounts[$basedir])) {
-                $titlecounts[$basedir] = 0;
-            }
-            $titlecounts[$basedir]++;
-        }
-        // Build the dictionary: 1 if duplicate, 0 otherwise.
-        $duplicates = [];
-        foreach ($titlecounts as $basedir => $count) {
-            $duplicates[$basedir] = $count > 1 ? 1 : 0;
-        }
-        return $duplicates;
+    private static function replace_zip_wildcards(string $path): string {
+        return str_replace(['*', '?'], '_', $path);
     }
 
     /**
-     * Returns an array of a dictionary with the section path names with cleaned duplicates.
-     * The keys are the cleaned section titles, and the values are the resource arrays.
+     * Reserve all requested names before assigning suffixes, including names such as Topic1.
+     *
+     * @param array $paths Cleaned, shortened paths keyed by section, subsection or activity.
+     * @param callable|null $occupied Checks a candidate against entries written by earlier activities.
+     * @return Generator Unique archive paths with their original keys.
+     */
+    private static function unique_paths(array $paths, ?callable $occupied = null): Generator {
+        $reserved = array_count_values($paths);
+        $nextsuffix = [];
+        foreach ($paths as $key => $path) {
+            $candidate = $path;
+            if ($reserved[$path] > 1 || ($occupied && $occupied($key, $path))) {
+                $number = $nextsuffix[$path] ?? 1;
+                $separator = strrpos($path, '/');
+                $parent = $separator === false ? '' : substr($path, 0, $separator + 1);
+                $name = substr($path, strlen($parent));
+                do {
+                    $suffix = (string)$number++;
+                    $candidate = $parent . self::shorten_filename($name, 64 - strlen($suffix)) . $suffix;
+                } while (isset($reserved[$candidate]) || ($occupied && $occupied($key, $candidate)));
+                $nextsuffix[$path] = $number;
+                $reserved[$candidate] = 1;
+            }
+            yield $key => $candidate;
+        }
+    }
+
+    /**
+     * Return selected resources keyed by their final section directory in course order.
      *
      * @return array
      */
     private function section_pathnames() {
-        $pathlist = [];
         $sections = $this->filter_empty_sections();
-        $duplicates = $this->return_duplicates_dictionary($sections);
-
-        $addnumbering = $this->downloadoptions['addnumbering'];
-        $topicprefixid = 1;
-        $topicscount = count($sections);
-        $topicprefixformat = '%0' . strlen($topicscount) . 'd';
-        foreach ($sections as $section) {
-            $title = html_entity_decode($section->title);
-            $basedir = clean_filename($title);
-            if ($addnumbering) {
-                $basedir = sprintf($topicprefixformat, $topicprefixid) . '_' . $basedir;
-                $topicprefixid++;
-            } else if (!$addnumbering) {
-                if ($duplicates[$basedir] > 0) {
-                    $basedir .= $duplicates[$basedir]++;
-                }
+        $prefixformat = '%0' . strlen(count($sections)) . 'd';
+        $paths = [];
+        foreach ($sections as $key => $section) {
+            $name = self::replace_zip_wildcards(clean_filename(html_entity_decode($section->title)));
+            if ($this->downloadoptions['addnumbering']) {
+                $name = sprintf($prefixformat, $key + 1) . '_' . $name;
             }
-            $basedir = self::shorten_filename($basedir);
-            $pathlist[$basedir] = $section->res;
+            $paths[$key] = self::shorten_filename($name);
+        }
+
+        $pathlist = [];
+        foreach (self::unique_paths($paths) as $key => $path) {
+            $pathlist[$path] = $sections[$key]->res;
         }
         return $pathlist;
     }
@@ -412,43 +412,21 @@ class local_downloadcenter_factory {
      */
     private function preprocess_resource_names($resources, $addprefixnumbering) {
         if (!$addprefixnumbering) {
-            $result = [];
-            $duplicateids = [];
+            $subsections = [];
             foreach ($resources as $res) {
                 if ($this->is_subsection_resource($res)) {
-                    $name = $res->subsectionname;
-                    $id = $res->subsectioncmid;
-                    if (!isset($duplicateids[$name])) {
-                        $duplicateids[$name] = [];
-                    }
-                    if (!in_array($id, $duplicateids[$name])) {
-                        $duplicateids[$name][] = $id;
-                    }
+                    $name = clean_filename(html_entity_decode($res->subsectionname));
+                    $subsections[$res->subsectioncmid] = self::shorten_filename(self::replace_zip_wildcards($name));
                 }
             }
-            // Original logic: only add suffix for duplicates, unique names as-is.
-            foreach ($duplicateids as $name => $ids) {
-                if (count($ids) > 1) {
-                    $index = 1;
-                    foreach ($ids as $id) {
-                        $result[$id] = $name . $index;
-                        $index++;
-                    }
-                } else {
-                    $result[$ids[0]] = $name;
-                }
-            }
-            // Update resource names; only touch subsection properties when applicable.
+            $subsections = iterator_to_array(self::unique_paths($subsections));
             foreach ($resources as $res) {
                 $res->name = html_entity_decode($res->name);
-                if ($this->is_subsection_resource($res) && isset($res->subsectioncmid)) {
-                    $subsecid = $res->subsectioncmid;
-                    if (isset($result[$subsecid])) {
-                        $res->subsectionname = $result[$subsecid];
-                    }
+                if ($this->is_subsection_resource($res)) {
+                    $res->subsectionname = $subsections[$res->subsectioncmid];
                 }
             }
-        } else if ($addprefixnumbering) {
+        } else {
             $resourceindex = 0;
             $subresourceindex = 1;
             $currentsubseccmid = -1;
@@ -461,7 +439,9 @@ class local_downloadcenter_factory {
                         $subresourceindex = 1;
                         $resourceindex++;
                     }
-                    $res->subsectionname = sprintf($prefixformat, $resourceindex) . '_' . $res->subsectionname;
+                    $name = clean_filename(html_entity_decode($res->subsectionname));
+                    $name = sprintf($prefixformat, $resourceindex) . '_' . self::replace_zip_wildcards($name);
+                    $res->subsectionname = self::shorten_filename($name);
                     $res->name = sprintf($prefixformat, $subresourceindex) . '_' . $res->name;
                     $res->prefixindex = sprintf($prefixformat, $subresourceindex);
                     $subresourceindex++;
@@ -492,8 +472,9 @@ class local_downloadcenter_factory {
         $files = $fs->get_area_files($context->id, 'mod_resource', 'content', 0, 'sortorder DESC, id ASC', false);
         $file = array_shift($files); // Get only the first file - such are the requirements!
 
+        $sourcename = self::replace_zip_wildcards($file->get_filename());
         if ($filesrealnames) {
-            $realfilename = $file->get_filename();
+            $realfilename = $sourcename;
             if ($addnumbering) {
                 $realfilename = $resource->prefixindex . '_' . $realfilename;
             }
@@ -506,9 +487,10 @@ class local_downloadcenter_factory {
         } else {
             $filename = $resdir;
         }
+        // A file can replace its own directory placeholder when the title already includes the extension.
         unset($filelist[$resdir]);
 
-        $extension = pathinfo($file->get_filename(), PATHINFO_EXTENSION);
+        $extension = pathinfo($sourcename, PATHINFO_EXTENSION);
         $extension = $extension === '' ? '' : '.' . $extension;
         if ($extension !== '' && str_ends_with(core_text::strtolower($filename), core_text::strtolower($extension))) {
             // Retain a matching author-supplied suffix without adding it twice.
@@ -517,7 +499,7 @@ class local_downloadcenter_factory {
         }
         $fullfilename = $filename . $extension;
         $filei = 1;
-        while (isset($filelist[$fullfilename]) && $filei < 200) {
+        while (array_key_exists($fullfilename, $filelist)) {
             $fullfilename = $filename . '_' . $filei . $extension;
             $filei++;
         }
@@ -910,9 +892,10 @@ class local_downloadcenter_factory {
                 } else {
                     $participants = $assign->list_participants(0, true);
                 }
-                $submissions = $DB->get_records('assign_submission', $params, 'attemptnumber ASC');
+                $submissions = $DB->get_records('assign_submission', $params, 'attemptnumber ASC, id ASC');
             }
         }
+        $owners = [];
         foreach ($submissions as $submission) {
             if (!$isstudent) {
                 if ($submission->userid) {
@@ -934,20 +917,18 @@ class local_downloadcenter_factory {
                 }
             }
             $user = null;
-            $group = null;
             if ($submission->userid != 0) {
                 $user = $DB->get_record('user', ['id' => $submission->userid]);
                 $displayname = $assign->is_blind_marking() ?
                     get_string('participant', 'assign') . ' ' . $assign->get_uniqueid_for_user($user->id) : fullname($user);
-                $fullname = $resdir . '/' . $submissionsstr . '/' . self::shorten_filename($displayname);
-            } else if ($submission->groupid != 0) {
-                $group = $DB->get_record('groups', ['id' => $submission->groupid]);
-                $groupname = get_string('group', 'group') . ': ' . $group->name;
-                $fullname = $resdir .  '/' . $submissionsstr . '/' . self::shorten_filename($groupname);
+                $owner = 'user_' . $submission->userid;
             } else {
-                $groupname = get_string('group', 'group') . ': ' . get_string('defaultteam', 'assign');
-                $fullname = $resdir .  '/' . $submissionsstr . '/' . self::shorten_filename($groupname);
+                $groupname = $submission->groupid ?
+                    groups_get_group_name($submission->groupid) : get_string('defaultteam', 'assign');
+                $displayname = get_string('group', 'group') . ': ' . $groupname;
+                $owner = 'group_' . $submission->groupid;
             }
+            $fullname = $resdir . '/' . $submissionsstr . '/' . self::submission_directory($displayname, $owner, $owners);
 
             // Submission!
             foreach ($assignplugins as $assignplugin) {
@@ -1037,6 +1018,31 @@ class local_downloadcenter_factory {
                 }
             }
         }
+    }
+
+    /**
+     * Keep attempts and feedback together without exposing owner IDs or merging names on case-insensitive disks.
+     *
+     * @param string $displayname Permitted participant or team label.
+     * @param string $owner Internal key for the submitting user or team.
+     * @param array $owners Directory names already claimed in this assignment, keyed in lower case.
+     * @return string Directory name for this participant.
+     */
+    private static function submission_directory(string $displayname, string $owner, array &$owners): string {
+        $name = self::replace_zip_wildcards(clean_filename(self::shorten_filename($displayname)));
+        if ($name === '') {
+            $name = get_string('participant', 'assign');
+        }
+        $candidate = $name;
+        $key = core_text::strtolower($candidate);
+        $number = 2;
+        while (isset($owners[$key]) && $owners[$key] !== $owner) {
+            $suffix = ' (' . $number++ . ')';
+            $candidate = self::shorten_filename($name, 64 - strlen($suffix)) . $suffix;
+            $key = core_text::strtolower($candidate);
+        }
+        $owners[$key] = $owner;
+        return $candidate;
     }
 
     /**
@@ -1274,8 +1280,8 @@ class local_downloadcenter_factory {
             ];
 
             foreach ($this->activity_paths($basedir, $sectionresources, $addnumbering, $filelist) as $resdir => $res) {
-                $filelist[$resdir] = null;
                 $filepathsbefore = array_keys($filelist);
+                $filelist[$resdir] = null;
 
                 if ($res->modname == 'resource') {
                     $this->handle_resource($res, $resdir, $filelist, $basedir);
@@ -1363,26 +1369,21 @@ class local_downloadcenter_factory {
             $parent = $basedir;
             if ($this->is_subsection_resource($resource)) {
                 $parent .= '/' . $resource->subsectionname;
+                // Reserve the whole subsection before any sibling activity can claim its directory.
+                $filelist[$parent] ??= null;
             }
-            $paths[$key] = $parent . '/' . self::shorten_filename(clean_filename($resource->name));
+            $name = self::replace_zip_wildcards(clean_filename($resource->name));
+            $paths[$key] = $parent . '/' . self::shorten_filename($name);
         }
 
-        // Reserve author-chosen names, including ones like Dup1 that occur later in the section.
-        $reserved = array_count_values($paths);
-        $nextsuffix = [];
-        foreach ($paths as $key => $path) {
-            $candidate = $path;
-            if (!$addnumbering && ($reserved[$path] > 1 || array_key_exists($path, $filelist))) {
-                $number = $nextsuffix[$path] ?? 1;
-                do {
-                    $suffix = (string)$number++;
-                    $name = self::shorten_filename(basename($path), 64 - strlen($suffix));
-                    $candidate = dirname($path) . '/' . $name . $suffix;
-                } while (isset($reserved[$candidate]) || array_key_exists($candidate, $filelist));
-                $nextsuffix[$path] = $number;
-                $reserved[$candidate] = 1;
-            }
-            yield $candidate => $resources[$key];
+        // Pages and books write an HTML file alongside their asset directory. Both paths must be available.
+        $occupied = static function ($key, string $path) use (&$filelist, $resources): bool {
+            return array_key_exists($path, $filelist) ||
+                (in_array($resources[$key]->modname ?? '', ['page', 'book']) && array_key_exists($path . '.html', $filelist));
+        };
+        $finalpaths = $addnumbering ? $paths : self::unique_paths($paths, $occupied);
+        foreach ($finalpaths as $key => $path) {
+            yield $path => $resources[$key];
         }
     }
 
@@ -1417,6 +1418,7 @@ class local_downloadcenter_factory {
      * @return string
      */
     private function get_unique_folder_filename(string $filename, array $usednames): string {
+        $filename = self::replace_zip_wildcards($filename);
         $candidate = self::shorten_filename($filename);
         $counter = 1;
         while (isset($usednames[$candidate])) {
@@ -1653,6 +1655,10 @@ class local_downloadcenter_factory {
      * @return array
      */
     private function create_index_link_entry($title, $path) {
+        // Moodle's archive writer cleans the path before ZipStream strips leading slashes and replaces wildcards.
+        $path = ltrim(clean_param($path, PARAM_PATH), '/');
+        $path = self::replace_zip_wildcards($path);
+
         return [
             'title' => $title,
             'link' => './' . self::encode_index_href_path($path),

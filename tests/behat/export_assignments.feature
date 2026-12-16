@@ -45,6 +45,56 @@ Feature: Assignment exports follow groups, participant identities and opening da
       | contains text | SUBMISSION-A     |
       | excludes file | b-submission.txt |
 
+  Scenario Outline: The table of contents links to team submission files
+    Given the following "activity" exists:
+      | activity                           | assign    |
+      | course                             | EXPORTS   |
+      | name                               | Team work |
+      | teamsubmission                     | 1         |
+      | submissiondrafts                   | 0         |
+      | assignsubmission_file_enabled      | 1         |
+      | assignsubmission_file_maxfiles     | 1         |
+      | assignsubmission_file_maxsizebytes | 1048576   |
+    And the following "mod_assign > submissions" exist:
+      | assign    | user     | file                                                     |
+      | Team work | studenta | local/downloadcenter/tests/fixtures/downloadcenter_a.txt |
+    And I am on the "EXPORTS" "local_downloadcenter > Download center" page logged in as "<user>"
+    When I download the selected Downloadcenter resources
+    Then the Downloadcenter ZIP entry "index.html" should contain "Submissions/Group%20Group%20A/downloadcenter_a.txt"
+    And every relative link in the Downloadcenter ZIP entry "index.html" should point to a ZIP entry
+
+    Examples:
+      | user     |
+      | tutor    |
+      | studenta |
+
+  Scenario: A teacher downloads both online texts from students with the same name
+    Given the following "users" exist:
+      | username | firstname | lastname | email                  |
+      | alex1    | Alex      | Smith    | alex1@example.invalid  |
+      | alex2    | Alex      | Smith    | alex2@example.invalid  |
+    And the following "course enrolments" exist:
+      | user  | course  | role    |
+      | alex1 | EXPORTS | student |
+      | alex2 | EXPORTS | student |
+    And the following "activity" exists:
+      | activity                            | assign  |
+      | course                              | EXPORTS |
+      | name                                | Essay   |
+      | submissiondrafts                    | 0       |
+      | assignsubmission_onlinetext_enabled | 1       |
+    And the following "mod_assign > submissions" exist:
+      | assign | user  | onlinetext      |
+      | Essay  | alex1 | First response  |
+      | Essay  | alex2 | Second response |
+    And I am on the "EXPORTS" "local_downloadcenter > Download center" page logged in as "tutor"
+    When I download the selected Downloadcenter resources
+    Then the Downloadcenter ZIP should contain "2" files named "Online text.html"
+    And the Downloadcenter ZIP should satisfy:
+      | contains text | First response  |
+      | contains text | Second response |
+    And every relative link in the Downloadcenter ZIP entry "index.html" should point to a ZIP entry
+
   Scenario: A tutor without group membership exports no student submissions
     Given the following "local_downloadcenter > export fixtures" exist:
       | course  | scenario  |

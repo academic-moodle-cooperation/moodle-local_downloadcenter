@@ -39,6 +39,24 @@ Feature: Download options of the Download center
     And the Downloadcenter ZIP entry "index.html" should contain "Materials/Subsection%201/Sub%20file.txt"
     And every relative link in the Downloadcenter ZIP entry "index.html" should point to a ZIP entry
 
+  Scenario Outline: The table of contents links to files in a section with special characters
+    Given the following Downloadcenter sections exist:
+      | course | section | name                    |
+      | C1     | 1       | Week a:b_c\d*e?f"gi\|j |
+    And I am on the "C1" "local_downloadcenter > Download center" page logged in as "teacher1"
+    And I set the field "Download files with original file name" to "<original>"
+    And I set the field "Add numbering to files and folders" to "<numbering>"
+    When I download the selected Downloadcenter resources
+    Then the Downloadcenter ZIP entry "index.html" should contain "<link>"
+    And every relative link in the Downloadcenter ZIP entry "index.html" should point to a ZIP entry
+
+    Examples:
+      | original | numbering | link                                         |
+      | 0        | 0         | Week%20ab_cd_e_fgij/Test%20File.txt          |
+      | 0        | 1         | 1_Week%20ab_cd_e_fgij/1_Test%20File.txt      |
+      | 1        | 0         | Week%20ab_cd_e_fgij/downloadcenter_a.txt     |
+      | 1        | 1         | 1_Week%20ab_cd_e_fgij/1_downloadcenter_a.txt |
+
   Scenario: Without the table of contents option there is no index.html
     Given I am on the "C1" "local_downloadcenter > Download center" page logged in as "teacher1"
     And I set the field "Create table of contents" to ""

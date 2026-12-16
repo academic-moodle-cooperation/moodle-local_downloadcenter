@@ -151,6 +151,25 @@ final class locallib_test extends \advanced_testcase {
     }
 
     /**
+     * Resources in a single subsection share its final directory, even when other names collide.
+     */
+    public function test_cleaned_subsection_names_reserve_existing_suffixes(): void {
+        $resources = $this->call_preprocess([
+            $this->make_sub('First', 'x_y', 101),
+            $this->make_sub('Second', 'x_y', 101),
+            $this->make_sub('Third', 'x?y', 102),
+            $this->make_sub('Fourth', 'x_y1', 103),
+        ], false);
+        $this->assertSame(['x_y2', 'x_y2', 'x_y3', 'x_y1'], array_column($resources, 'subsectionname'));
+
+        $numbered = $this->call_preprocess([
+            $this->make_sub('First', 'x?y', 101),
+            $this->make_sub('Second', 'x_y', 102),
+        ], true);
+        $this->assertSame(['1_x_y', '2_x_y'], array_column($numbered, 'subsectionname'));
+    }
+
+    /**
      * With numbering: non-subsection items and subsection groups get prefixes as per algorithm.
      */
     public function test_preprocess_with_numbering_prefixes_applied(): void {
@@ -701,6 +720,33 @@ final class locallib_test extends \advanced_testcase {
     }
 
     /**
+     * The original file names must be distinct after ZIP cleaning and each file must appear in the index.
+     */
+    public function test_cleaned_original_filenames_keep_contents_and_links(): void {
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $course = $this->getDataGenerator()->create_course(['format' => 'topics', 'numsections' => 1]);
+        $selection = ['item_topic_1' => 1, 'filesrealnames' => 1, 'createindex' => 1];
+        foreach (['Pair_.txt' => 'First', 'Pair?.txt' => 'Second'] as $name => $contents) {
+            $file = $this->create_file_resource($course, $contents, $name, $contents);
+            $selection['item_resource_' . $file->id] = 1;
+        }
+        $file = $this->create_file_resource($course, 'Notes.txt', 'Notes.txt', 'Third');
+        $selection['item_resource_' . $file->id] = 1;
+        $factory = new \local_downloadcenter_factory($course, null);
+        $factory->parse_form_data((object)$selection);
+        $files = $this->call_private($factory, 'create_filelist');
+        $stored = array_filter($files, fn($file) => $file instanceof \stored_file);
+        $this->assertSame(['First', 'Second', 'Third'], array_values(array_map(fn($file) => $file->get_content(), $stored)));
+        $names = array_map('basename', array_keys($stored));
+        $this->assertSame(['Pair_.txt', 'Pair__1.txt', 'Notes.txt'], $names);
+        foreach (array_keys($stored) as $path) {
+            $href = implode('/', array_map('rawurlencode', explode('/', $path)));
+            $this->assertStringContainsString('href="./' . $href . '"', $files['index.html'][0]);
+        }
+    }
+
+    /**
      * Duplicate activities are numbered from one while keeping all file contents.
      */
     public function test_activity_directory_collisions_preserve_contents(): void {
@@ -757,6 +803,59 @@ final class locallib_test extends \advanced_testcase {
     }
 
     /**
+     * A folder must not lose files when ZipStream replaces wildcard characters.
+     *
+     * @param array $folder Nested files and directories.
+     * @param array $expected Exported paths and their original contents.
+     */
+    #[DataProvider('folder_collisions_provider')]
+    public function test_cleaned_folder_filenames_remain_distinct(array $folder, array $expected): void {
+        $files = [];
+        $this->call_private($this->make_factory(), 'add_folder_contents', [&$files, $folder, 'Materials']);
+        $this->assertSame($expected, $files);
+    }
+
+    /**
+     * Folder name collisions are local to each directory.
+     *
+     * @return array
+     */
+    public static function folder_collisions_provider(): array {
+        return [
+            'wildcard and underscore' => [
+                ['files' => ['Pair_.txt' => 'First', 'Pair?.txt' => 'Second']],
+                ['Materials/Pair_.txt' => 'First', 'Materials/1_Pair_.txt' => 'Second'],
+            ],
+            'existing prefix and two wildcards' => [
+                ['files' => ['1_圖_.png' => 'A', '圖?.png' => 'B', '圖*.png' => 'C', '圖_.png' => 'D']],
+                ['Materials/1_圖_.png' => 'A', 'Materials/圖_.png' => 'B',
+                    'Materials/2_圖_.png' => 'C', 'Materials/3_圖_.png' => 'D'],
+            ],
+            'directory and extensionless file' => [
+                ['subdirs' => ['A?' => ['files' => ['B' => 'First']]], 'files' => ['A_' => 'Second']],
+                ['Materials/A_/B' => 'First', 'Materials/1_A_' => 'Second'],
+            ],
+            'sibling directories with colliding children' => [
+                [
+                    'subdirs' => [
+                        'A*' => ['files' => ['x_' => 'First', 'x?' => 'Second']],
+                        'A?' => ['files' => ['x*' => 'Third', 'x_' => 'Fourth']],
+                    ],
+                    'files' => [],
+                ],
+                [
+                    'Materials/A_/x_' => 'First', 'Materials/A_/1_x_' => 'Second',
+                    'Materials/1_A_/x_' => 'Third', 'Materials/1_A_/1_x_' => 'Fourth',
+                ],
+            ],
+            'literal escape and wildcard' => [
+                ['files' => ['a%3F.txt' => 'First', 'a?.txt' => 'Second']],
+                ['Materials/a%3F.txt' => 'First', 'Materials/a_.txt' => 'Second'],
+            ],
+        ];
+    }
+
+    /**
      * Index entries encode path segments without losing the original display name.
      *
      * @param string $path Archive path.
@@ -770,7 +869,7 @@ final class locallib_test extends \advanced_testcase {
         ]);
         $this->assertSame($href, $entry['link']);
         $this->assertSame(basename($path), $entry['title']);
-        $this->assertSame($path, $entry['titleattribute']);
+        $this->assertSame(rawurldecode(substr($href, 2)), $entry['titleattribute']);
     }
 
     /**
@@ -781,12 +880,22 @@ final class locallib_test extends \advanced_testcase {
     public static function index_path_provider(): array {
         return [
             'spaces' => ['Week 1/My notes.txt', './Week%201/My%20notes.txt'],
-            'ampersand' => ['Materials/A&B.txt', './Materials/A%26B.txt'],
+            'ampersand' => ['Materials/A&B.txt', './Materials/AB.txt'],
+            'section with wildcards' => ['ab_cd*e?fgij/Notes.txt', './ab_cd_e_fgij/Notes.txt'],
+            'team submission' => ['Submissions/Group: Team A/Work.txt', './Submissions/Group%20Team%20A/Work.txt'],
             'hash' => ['Materials/Notes#1.txt', './Materials/Notes%231.txt'],
             'percent' => ['Materials/100%.txt', './Materials/100%25.txt'],
             'plus' => ['Materials/A+B.txt', './Materials/A%2BB.txt'],
             'unicode' => ['Übungen/日本語.txt', './%C3%9Cbungen/%E6%97%A5%E6%9C%AC%E8%AA%9E.txt'],
             'already percent encoded name' => ['Materials/A%20B.txt', './Materials/A%2520B.txt'],
+            'repeated separators' => ['///Week///A?/B.txt', './Week/A_/B.txt'],
+            'mixed separators' => ['Week\\A*/B.txt', './Week/A_/B.txt'],
+            'consecutive wildcards' => ['A*?**/B??.txt', './A____/B__.txt'],
+            'literal encoded wildcards' => ['A%3F/%2A.txt', './A%253F/%252A.txt'],
+            'literal encoded slash' => ['A%2FB/50%25.txt', './A%252FB/50%2525.txt'],
+            'team with punctuation' => ["Group: O'Neil #2/A+B?.txt", './Group%20ONeil%20%232/A%2BB_.txt'],
+            'quotes and brackets' => ['A<1>|B/"notes".txt', './A1B/notes.txt'],
+            'nested Unicode' => ['Ü?/図/50% #1.txt', './%C3%9C_/%E5%9B%B3/50%25%20%231.txt'],
         ];
     }
 
@@ -887,7 +996,7 @@ final class locallib_test extends \advanced_testcase {
         $this->setAdminUser();
         $course = $this->getDataGenerator()->create_course(['fullname' => 'Course & notes', 'shortname' => 'INDEX']);
         $factory = new \local_downloadcenter_factory($course, null);
-        $paths = ['Materials/Übung & notes #1.txt', 'Materials/Week 2/A+B%.txt'];
+        $paths = ['Materials/Übung A&B #1.txt', 'Materials/Week 2/A+B%.txt'];
         $entry = $this->call_private($factory, 'create_index_entry', [
             (object)['modname' => 'folder', 'name' => 'Reading & practice'], 'Materials', $paths,
         ]);
@@ -901,7 +1010,7 @@ final class locallib_test extends \advanced_testcase {
         foreach ($xpath->query('//a[starts-with(@href, "./")]') as $link) {
             $links[] = rawurldecode(substr($link->getAttribute('href'), 2));
         }
-        $this->assertSame($paths, $links);
+        $this->assertSame(['Materials/Übung AB #1.txt', 'Materials/Week 2/A+B%.txt'], $links);
         $this->assertSame('Materials & exercises', $xpath->query('//h2')->item(0)->textContent);
         $this->assertStringContainsString('Reading &amp; practice', $html);
     }
@@ -957,6 +1066,55 @@ final class locallib_test extends \advanced_testcase {
         $this->assertSame([
             'AB1' => [$first], 'AB2' => [$second],
         ], $this->call_private($factory, 'section_pathnames'));
+    }
+
+    /**
+     * Cleaned section names and generated suffixes must preserve all selected resources in order.
+     *
+     * @param array $names Section and subsection titles.
+     * @param array $expected Expected directory names.
+     */
+    #[DataProvider('numbered_activity_names_provider')]
+    public function test_cleaned_section_names_reserve_existing_suffixes(array $names, array $expected): void {
+        $sections = [];
+        $subsections = [];
+        foreach ($names as $index => $title) {
+            $sections[] = (object)['title' => $title, 'res' => [$this->make_non_sub('Item ' . $index)]];
+            $subsections[] = $this->make_sub('Item ' . $index, $title, 100 + $index);
+        }
+        $paths = $this->call_private($this->make_selected_factory($sections), 'section_pathnames');
+        $this->assertSame($expected, array_keys($paths));
+        $this->assertSame(array_column($sections, 'res'), array_values($paths));
+        $this->assertSame($expected, array_column($this->call_preprocess($subsections, false), 'subsectionname'));
+    }
+
+    /**
+     * Shortening section titles must not discard a section or its distinguishing suffix.
+     *
+     * @param int $count Number of titles that shorten to the same name.
+     */
+    #[DataProvider('suffix_width_provider')]
+    public function test_cleaned_long_section_names_stay_distinct(int $count): void {
+        $sections = [];
+        foreach (range(1, $count) as $label) {
+            $title = str_repeat('ä', 40) . $label . str_repeat('図', 40);
+            $sections[] = (object)['title' => $title, 'res' => [$this->make_non_sub($label)]];
+        }
+        $paths = $this->call_private($this->make_selected_factory($sections), 'section_pathnames');
+        $this->assertSame(array_column($sections, 'res'), array_values($paths));
+        foreach (array_keys($paths) as $index => $path) {
+            $this->assertSame(64, mb_strlen($path));
+            $this->assertStringEndsWith((string)($index + 1), $path);
+        }
+    }
+
+    /**
+     * Exercise changes in the number of characters needed for the suffix.
+     *
+     * @return array
+     */
+    public static function suffix_width_provider(): array {
+        return [[2], [10], [100]];
     }
 
     /**
@@ -1630,6 +1788,18 @@ final class locallib_test extends \advanced_testcase {
      */
     public static function numbered_activity_names_provider(): array {
         return [
+            'independent sets of collisions' => [
+                ['x_y', 'x?y', 'x_y1', 'Example', 'Example', 'Example1'],
+                ['x_y2', 'x_y3', 'x_y1', 'Example2', 'Example3', 'Example1'],
+            ],
+            'colon removal' => [['A:B', 'AB', 'A:B1'], ['AB2', 'AB3', 'AB1']],
+            'encoded wildcard' => [['A&#63;', 'A_', 'A*1'], ['A_2', 'A_3', 'A_1']],
+            'literal escape' => [['A%3F', 'A?', 'A*'], ['A%3F', 'A_1', 'A_2']],
+            'consecutive wildcards' => [['A**', 'A??', 'A__1'], ['A__2', 'A__3', 'A__1']],
+            'nonconsecutive suffixes' => [['B1', 'B', 'B3', 'B'], ['B1', 'B2', 'B3', 'B4']],
+            'numbered duplicates' => [['A', 'A1', 'A', 'A1', 'A11'], ['A2', 'A12', 'A3', 'A13', 'A11']],
+            'Unicode and dots' => [['Ä.図?', 'Ä.図_', 'Ä.図*2'], ['Ä.図_1', 'Ä.図_3', 'Ä.図_2']],
+            'wildcards' => [['Pair_', 'Pair?', 'Pair*', 'Pair_1'], ['Pair_2', 'Pair_3', 'Pair_4', 'Pair_1']],
             'suffix before first duplicate' => [['Folder1', 'Folder', 'Folder'], ['Folder1', 'Folder2', 'Folder3']],
             'suffix between duplicates' => [['Folder', 'Folder1', 'Folder'], ['Folder2', 'Folder1', 'Folder3']],
             'second suffix already occupied' => [['Folder2', 'Folder', 'Folder'], ['Folder2', 'Folder1', 'Folder3']],
